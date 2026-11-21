@@ -18,7 +18,8 @@ const URL_ = `http://127.0.0.1:${PORT}`
 const HOME = os.homedir()
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude')
 const CODEX = process.env.CODEX_HOME || path.join(HOME, '.codex')
-const AGY = path.join(HOME, '.gemini', 'antigravity-cli')
+// agy CLI, then the Antigravity app: both keep conversations in the same files.
+const AGY_ROOTS = ['antigravity-cli', 'antigravity'].map(d => path.join(HOME, '.gemini', d))
 
 const ACTIVE_MS = 90 * 1000 // a file touched this recently = the agent is working
 const IDLE_MS = 30 * 60 * 1000 // up to this = idle; older = finished
@@ -235,7 +236,10 @@ function settle(n) {
   // Tokens of all four kinds, and their price at API rates (null: unknown).
   if (n.use) n.tokens = n.use.in + n.use.out + n.use.cr + n.use.cw
   else n.tokens = n.tokens || 0
-  n.cost = n.use ? prices.cost(n.model, n.use, custom.loadConfig().prices) : null
+  const extra = custom.loadConfig().prices
+  const parts = n.use ? Object.entries(n.useBy || { [n.model]: n.use }).map(([m, u]) => prices.cost(m, u, extra)) : []
+  n.cost = parts.length && parts.every(c => c != null) ? parts.reduce((x, y) => x + y, 0) : null
+  delete n.useBy
   delete n._d; delete n._call; delete n.cli; delete n._parent
   return n
 }
@@ -354,8 +358,9 @@ function stepTime(buf) {
   }
   return best * 1000
 }
-// A generation's metadata (protobuf) holds its usage at field 1.4: 1 input, 2 and 3 output and
-// thinking, 5 cache reads. agy publishes no schema, so this is a close count read from its files.
+// A generation's metadata (protobuf) holds its usage at field 1.4: 2 uncached input, 3 output with
+// thinking (9 and 10 split it), 5 cache reads; the same counts agy writes to its transcript log.
+// agy publishes no schema, so this is read from its files.
 function pbFields(b) {
   const out = new Map(); let i = 0
   const vint = () => { let v = 0, s = 0, x; do { x = b[i++]; v += (x & 127) * 2 ** s; s += 7 } while (x & 128 && i < b.length); return v }
@@ -373,7 +378,7 @@ function genTokens(buf) {
     const use = one && typeof one !== 'number' && pbFields(one).get(4)
     if (!use || typeof use === 'number') return null
     const u = pbFields(use), n = k => typeof u.get(k) === 'number' ? u.get(k) : 0
-    return { in: n(1), out: n(2) + n(3), cr: n(5), cw: 0 }
+    return { in: n(2), out: n(3), cr: n(5), cw: 0 }
   } catch { return null }
 }
 // The model a generation asked for (field 3.28, e.g. gemini-4-hydrogen-medium), else the one that served it (1.19).
@@ -387,7 +392,7 @@ function genModel(buf) {
   } catch {}
   return null
 }
-function agyHistory() {
+function agyHistory(AGY) {
   const map = new Map()
   for (const r of tailJson(path.join(AGY, 'history.jsonl'), 512 * 1024)) {
     if (!r.conversationId) continue
@@ -403,7 +408,7 @@ const agyPrompt = payload => (runs(payload).find(x => /\s/.test(x)) || '').repla
 // bytes added since the last poll (a parent's log can be many MB and grows while it waits on a child).
 const SUB_RE = /Created the following subagent:(?:\\n|\s)*\{(?:\\n|\s)*\\?"conversationId\\?":\s*\\?"([0-9a-f-]{36})/g
 const subLogs = new Map()
-function agySubs(id) {
+function agySubs(AGY, id) {
   const file = path.join(AGY, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl')
   const st = stat(file); if (!st) return []
   let c = subLogs.get(file)
@@ -437,7 +442,10 @@ function agyNode(dir, f, hist) {
         const parentRef = db.prepare('select data from parent_references limit 1').get()
         if (parentRef) { const m = runs(parentRef.data).join(' ').match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/); if (m && m[0] !== id) a.parent = m[0] }
         const gens = db.prepare('select data from gen_metadata').all()
-        a.use = sumUse(gens.map(g => genTokens(g.data)))
+        // Per model: a conversation can switch model (Neon Medium to High), and each has its own price.
+        a.useBy = {}
+        for (const g of gens) { const u = genTokens(g.data); if (!u) continue; const m = genModel(g.data) || a.model; a.useBy[m] = sumUse([a.useBy[m], u]) }
+        a.use = sumUse(Object.values(a.useBy))
         if (gens.length) a.model = genModel(gens[gens.length - 1].data) || a.model
         // The first prompt: a long conversation's last 40 steps no longer hold it.
         const first = db.prepare('select step_payload from steps where step_type = 14 order by idx limit 1').get()
@@ -469,9 +477,10 @@ function agyNode(dir, f, hist) {
   const t = b.real || b.start || mtime
   return { ...b, mtime: t, children: [], state: state(t) }
 }
-function collectAgy(since) {
+const collectAgy = since => AGY_ROOTS.flatMap(R => collectAgyIn(R, since))
+function collectAgyIn(AGY, since) {
   const dir = path.join(AGY, 'conversations')
-  const hist = agyHistory()
+  const hist = agyHistory(AGY)
   const files = ls(dir).filter(f => f.endsWith('.db'))
   const out = []
   for (const f of files) {
@@ -482,7 +491,7 @@ function collectAgy(since) {
   const byId = new Map(out.map(a => [a.id, a]))
   // A child starts after its parent: no loops.
   const adopt = (a, s) => { const k = byId.get(s); if (k && !k.parent && k !== a && k.start >= a.start) k.parent = a.id }
-  for (const a of out) for (const s of agySubs(a.id)) adopt(a, s)
+  for (const a of out) for (const s of agySubs(AGY, a.id)) adopt(a, s)
   // A working child whose parent went quiet before the window: find that parent among the logs
   // written since the child started, and show it too.
   const orphans = out.filter(a => !a.parent)
@@ -492,7 +501,7 @@ function collectAgy(since) {
       const id = f.slice(0, -3); if (byId.has(id)) continue
       const log = stat(path.join(AGY, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl'))
       if (!log || log.mtimeMs < from) continue
-      const subs = agySubs(id).filter(s => want.has(s)); if (!subs.length) continue
+      const subs = agySubs(AGY, id).filter(s => want.has(s)); if (!subs.length) continue
       const p = agyNode(dir, f, hist); byId.set(id, p); out.push(p)
       for (const s of subs) adopt(p, s)
     }

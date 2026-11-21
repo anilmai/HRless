@@ -1,6 +1,6 @@
 # HRless
 
-A local dashboard for the AI agents running on your machine. HRless shows every Claude Code, Codex and agy (Antigravity CLI) agent, the subagents each one started, what they are doing now and how many tokens they have used.
+A local dashboard for the AI agents running on your machine. HRless shows every Claude Code, Codex, agy and Antigravity agent, the subagents each one started, what they are doing now and how many tokens they have used.
 
 It adds an **HRless** button above the prompt box in Claude Code. The button opens http://127.0.0.1:4777 on that session's agent tree: the session on top, the subagents it called below it, and any agy or Codex conversation an agent started with `agy -p` or `codex exec`.
 
@@ -37,7 +37,7 @@ Agents not started by a tracked agent (a script that ran agy forty times, for ex
 
 ### Token counts and cost
 
-Tokens are input + output + cache reads + cache writes, as each tool records them. agy's count is read from its own files and is close, not exact.
+Tokens are input + output + cache reads + cache writes, as each tool records them. agy's count is read from its conversation files and matches the counts agy writes to its own transcript log; a conversation that switches model is priced per model.
 
 Cost is shown in US dollars at each model's API list price (`server/prices.js`). It is an API-price equivalent, not what a subscription bills. To price a model HRless does not know, add it to `~/.hrless/config.json` (USD per 1M tokens; a key matches any model id that contains it):
 
@@ -59,7 +59,7 @@ An agent that already saves its conversations as JSON or JSON Lines can be read 
 | --- | --- | --- |
 | Claude Code (CLI and desktop) | `~/.claude/projects/*/*.jsonl` | `<session>/subagents/agent-*.jsonl`, linked by `toolUseId` |
 | Codex | `~/.codex/sessions/**/rollout-*.jsonl` | by `parent_thread_id` |
-| agy (Antigravity CLI) | `~/.gemini/antigravity-cli/conversations/*.db` | by `parent_references` |
+| agy (Antigravity CLI and app) | `~/.gemini/antigravity-cli/conversations/*.db`, `~/.gemini/antigravity/conversations/*.db` | by `parent_references` |
 
 agy and Codex conversations attach to the Claude agent whose `agy` or `codex` shell call was running when they started. When several calls run at once, one can occasionally attach to the wrong agent.
 

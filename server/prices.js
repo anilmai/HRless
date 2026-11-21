@@ -23,8 +23,12 @@ const BUILTIN = {
   'gpt-6.2-astra': { in: 8, out: 40, cacheRead: 0.4 },
   'gpt-6.2-sol': { in: 2, out: 10, cacheRead: 0.1 },
   'gpt-6.1-sol': { in: 2, out: 10 },
-  // shortcut: introductory rate through 2026-12-31 (then $1.50 / $7.50); update it in January.
-  'gemini-3.8-flash': { in: 0.75, out: 3.75, cacheRead: 0.075 },
+  // Gemini: Google's Standard paid tier, checked 2026-11-21. `until` = an introductory rate, `then` from that day.
+  'gemini-3.8-flash': { in: 0.75, out: 3.75, cacheRead: 0.075, until: '2027-01-01', then: { in: 1.5, out: 7.5, cacheRead: 0.15 } },
+  'gemini-4-neon': { in: 3, out: 15, cacheRead: 0.15 },
+  'gemini-4-hydrogen': { in: 1.5, out: 7.5, cacheRead: 0.075 },
+  'gemini-4-argon': { in: 2, out: 10, cacheRead: 0.1, until: '2026-12-01', then: { in: 4, out: 20, cacheRead: 0.2 } },
+  'gemini-4-carbon': { in: 2, out: 10, cacheRead: 0.1, until: '2026-12-01', then: { in: 4, out: 20, cacheRead: 0.2 } },
   'gpt-6-luna': { in: 0.1, out: 0.5 },
 }
 
@@ -33,7 +37,9 @@ function find(model, extra) {
   const table = { ...BUILTIN, ...(extra || {}) }
   let best = null
   for (const k of Object.keys(table)) if (model.includes(k) && (!best || k.length > best.length)) best = k
-  return best ? table[best] : null
+  const p = best ? table[best] : null
+  // shortcut: today's rate prices all past runs too; keep per-run dates if an old run must keep its old price.
+  return p && p.until && Date.now() >= Date.parse(p.until) ? p.then : p
 }
 
 // use: { in, out, cr, cw } token counts. null when the model has no known price.
@@ -59,6 +65,13 @@ if (require.main === module) {
   assert.strictEqual(cost('gpt-6.2-sol', { cr: 1e6 }), 0.1)
   // A config price overrides the built-in one; a model with no price stays null.
   assert.strictEqual(cost('gemini-3.8-flash-high', { in: 1e6 }, { 'gemini-3.8-flash': { in: 0.3, out: 2.5 } }), 0.3)
-  assert.strictEqual(cost('gemini-4-hydrogen-medium', { in: 1e6 }), null)
+  assert.strictEqual(cost('gemini-unknown-model', { in: 1e6 }), null)
+  // agy model ids carry an effort suffix; Hydrogen's cache reads at its listed $0.075.
+  assert.strictEqual(cost('gemini-4-hydrogen-medium', { in: 1e6, out: 1e6, cr: 1e6 }), 1.5 + 7.5 + 0.075)
+  // A dated rate switches on its day: Argon doubles from 2026-12-01.
+  const now = Date.now
+  Date.now = () => Date.parse('2026-11-30T12:00:00Z'); assert.strictEqual(cost('gemini-4-argon-medium', { in: 1e6 }), 2)
+  Date.now = () => Date.parse('2026-12-01T00:00:00Z'); assert.strictEqual(cost('gemini-4-argon-medium', { in: 1e6 }), 4)
+  Date.now = now
   console.log('prices: ok')
 }
