@@ -192,6 +192,7 @@ body.graph #graph{display:block}
 .tokens .lim li{grid-template-columns:10px 1fr auto}
 .tokens .lim .w{grid-column:2/4;display:grid;grid-template-columns:44px 1fr auto;gap:8px;align-items:center;font-size:12px;color:var(--dim)}
 .tokens .lim .w .meter{grid-column:auto;margin:0}
+.tokens .lim .acc{display:inline-flex;margin-left:8px;vertical-align:middle}.tokens .lim .acc button{padding:0 8px;font-size:11px;min-height:0}
 .tokens .lim .grp{grid-column:2/4;font-size:11px;color:var(--faint);margin-top:4px}
 .tokens .lim .w b{font-family:var(--num);font-variant-numeric:tabular-nums;font-weight:500;color:var(--text);min-width:9ch;text-align:right}
 .cap .ic{width:14px;height:14px;vertical-align:-2px;margin-right:4px}
@@ -650,11 +651,14 @@ const Graph = (() => {
   function limitsHtml() {
     const L = S.data?.limits || {}
     const left = ms => { const m = Math.max(0, Math.round((ms - Date.now()) / 60000)); return m >= 1440 ? `${Math.floor(m / 1440)}d ${Math.floor(m % 1440 / 60)}h` : m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m` }
-    const row = (t, why) => { const l = L[t], c = color(MAIN[t] || t + ':x')
+    // Several agy accounts: 1, 2 … buttons pick whose quota the agy row shows.
+    const accs = L.agyAccounts || [], ai = Math.min(S.agyAcc || 0, Math.max(0, accs.length - 1))
+    const accBtns = accs.length > 1 ? `<span class="seg acc" role="group" aria-label="agy account">${accs.map((_, i) => `<button data-acc="${i}" aria-pressed="${i === ai}">${i + 1}</button>`).join('')}</span>` : ''
+    const row = (t, why) => { const l = t === 'agy' && accs.length > 1 ? accs[ai] : L[t], c = color(MAIN[t] || t + ':x')
       // agy has several quota groups (Gemini, Claude and GPT, Argon), each named above its bars.
       const ws = l ? l.windows.slice().sort((x, y) => (x.kind === '5h' ? 0 : 1) - (y.kind === '5h' ? 0 : 1)) : []
       const groups = [...new Set(ws.map(w => w.group || ''))]
-      return `<li><span class="sw" style="background:${c}"></span><span class="nm">${esc(toolName(t))}</span><span class="na">${l ? 'read ' + ago(l.at) : ''}</span>
+      return `<li><span class="sw" style="background:${c}"></span><span class="nm">${esc(toolName(t))}${t === 'agy' ? accBtns : ''}</span><span class="na">${l ? 'read ' + ago(l.at) : ''}</span>
         ${ws.length ? groups.map(g => (g ? `<span class="grp">${esc(g)}</span>` : '') + ws.filter(w => (w.group || '') === g).map(w => `<span class="w"><span>${w.kind === '5h' ? '5 hours' : 'Week'}</span>
           <span class="meter" style="--c:${w.pct >= 90 ? 'var(--err, #d4543a)' : c}" role="img" aria-label="${esc(toolName(t))} ${w.kind === '5h' ? '5-hour' : 'weekly'} limit: ${w.pct}% used"><i style="width:${Math.min(100, Math.max(.6, w.pct))}%"></i></span>
           <b>${Math.round(w.pct)}%${w.resets ? ` · ${left(w.resets)}` : ''}</b></span>`).join('')).join('') : `<span class="w"><span></span><span class="na">${why}</span></span>`}</li>` }
@@ -662,6 +666,7 @@ const Graph = (() => {
   }
 
   document.getElementById('tokens').addEventListener('click', e => {
+    const a = e.target.closest('button[data-acc]'); if (a) { S.agyAcc = +a.dataset.acc; render(); return }
     const b = e.target.closest('button[data-v]'); if (!b || b.dataset.v === tokKey()) return
     if (SESSION) S.tokSess = b.dataset.v; else { S.tokHours = b.dataset.v; save() }
     S.tok = null; S.tokError = false; render(); loadTokens(true)

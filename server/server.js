@@ -18,8 +18,12 @@ const URL_ = `http://127.0.0.1:${PORT}`
 const HOME = os.homedir()
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude')
 const CODEX = process.env.CODEX_HOME || path.join(HOME, '.codex')
+// agy accounts: the main home, then each extra account's own home at ~/.agy-<name>/home
+// (its launcher points USERPROFILE there and keeps the token in a file).
+let AGY_HOMES = [HOME]
+try { AGY_HOMES = AGY_HOMES.concat(fs.readdirSync(HOME).filter(d => d.startsWith('.agy-')).map(d => path.join(HOME, d, 'home')).filter(h => fs.existsSync(path.join(h, '.gemini')))) } catch {}
 // agy CLI, then the Antigravity app: both keep conversations in the same files.
-const AGY_ROOTS = ['antigravity-cli', 'antigravity'].map(d => path.join(HOME, '.gemini', d))
+const AGY_ROOTS = AGY_HOMES.flatMap(h => ['antigravity-cli', 'antigravity'].map(d => path.join(h, '.gemini', d)))
 
 const ACTIVE_MS = 90 * 1000 // a file touched this recently = the agent is working
 const IDLE_MS = 30 * 60 * 1000 // up to this = idle; older = finished
@@ -566,18 +570,20 @@ function limits() {
     out.codex = { at: t, windows: [win(rl.primary), win(rl.secondary)].filter(Boolean) }
     break
   }
-  refreshAgyQuota()
-  if (agyQuota) out.agy = agyQuota
+  AGY_HOMES.forEach((h, i) => refreshAgyQuota(agyAcc[i] ||= { quota: null, askedAt: 0 }, i ? h : null))
+  if (agyAcc[0].quota) out.agy = agyAcc[0].quota
+  if (AGY_HOMES.length > 1) out.agyAccounts = agyAcc.map(a => a.quota)
   return out
 }
 // agy: `agy -p /usage` answers its quota without a model turn (0 tokens, no conversation).
-// Asked at most every 5 minutes, in the background, while the page is open.
-let agyQuota = null, agyAskedAt = 0
-function refreshAgyQuota() {
-  if (Date.now() - agyAskedAt < 5 * 60000) return
-  agyAskedAt = Date.now()
+// Asked at most every 5 minutes per account, in the background, while the page is open.
+const agyAcc = []
+function refreshAgyQuota(acc, home) {
+  if (Date.now() - acc.askedAt < 5 * 60000) return
+  acc.askedAt = Date.now()
+  const env = home ? { ...process.env, USERPROFILE: home, HOME: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' } : process.env
   let p
-  try { p = spawn('agy', ['-p', '/usage', '--output-format', 'json'], { cwd: os.tmpdir(), windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return }
+  try { p = spawn('agy', ['-p', '/usage', '--output-format', 'json'], { cwd: os.tmpdir(), env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return }
   let s = ''
   p.on('error', () => {})
   p.stdout.on('data', d => { if (s.length < 1e6) s += d })
@@ -587,12 +593,12 @@ function refreshAgyQuota() {
     try {
       const r = JSON.parse(s)
       // An agy too old to answer /usage itself treats it as a prompt and runs a real (paid) turn: never ask it again.
-      if (r.num_turns > 0 || r.usage?.total_tokens > 0 || !r.command) { agyAskedAt = Infinity; return }
+      if (r.num_turns > 0 || r.usage?.total_tokens > 0 || !r.command) { acc.askedAt = Infinity; return }
       const groups = r.command.data?.groups || []
       const windows = groups.flatMap(g => (g.buckets || []).filter(b => b.window === '5h' || b.window === 'weekly').map(b => ({
         kind: b.window === '5h' ? '5h' : 'week', group: g.name, pct: Math.round((1 - b.remaining_fraction) * 1000) / 10, resets: Date.parse(b.reset_time) || null })))
-      if (windows.length) agyQuota = { at: Date.now(), windows }
-    } catch { if (s.trim()) agyAskedAt = Infinity } // it answered, but not in a shape we know: stop asking too
+      if (windows.length) acc.quota = { at: Date.now(), windows }
+    } catch { if (s.trim()) acc.askedAt = Infinity } // it answered, but not in a shape we know: stop asking too
   })
 }
 
