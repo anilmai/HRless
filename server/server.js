@@ -205,14 +205,18 @@ function adoptCli(trees, externals) {
   const used = new Set()
   for (const x of [...externals].sort((a, b) => a.start - b.start)) {
     if (!x.cli?.length) { left.push(x); continue }
-    const key = x.cli.join('|'); if (!res.has(key)) res.set(key, cliRe(x.cli))
-    const re = res.get(key)
+    const key = x.cli.join('|')
+    if (!res.has(key)) {
+      // Only the calls that ran this command, found once per command. Calls live in the transcript
+      // cache, so each call's answer is kept and a later poll tests only new calls.
+      const re = cliRe(x.cli)
+      res.set(key, calls.filter(([, c]) => { const hit = c.hit || (c.hit = new Map()); if (!hit.has(key)) hit.set(key, re.test(c.cmd)); return hit.get(key) }))
+    }
     // The agent's own prompt quoted in the command line is the surest match.
     // Up to 300 characters: briefs often share their first sentence and differ only in the section they name.
     const said = (x.ask || x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 300)
     let best = null, bestCall = null, gap = Infinity
-    for (const [n, c] of calls) {
-      if (!re.test(c.cmd)) continue
+    for (const [n, c] of res.get(key)) {
       // A call with no result yet is open only as long as its caller is still writing.
       // A terminal call returns at once and its agent may open minutes later; the agent's own
       // prompt quoted in the command still ties them within 10 minutes, the longest quote winning.
@@ -462,7 +466,7 @@ function agyNode(dir, f, hist) {
           else if (s.step_type === 132) {
             const i = r.findIndex(x => /^call_\d+/.test(x)); const name = i >= 0 ? r[i + 1] : 'tool'
             const args = (r.find(x => x.includes('{"')) || '').replace(/^[^{]*/, '')
-            let arg = args; try { const j = JSON.parse(args.replace(/[^}]*$/, '')); arg = j.CommandLine || j.Path || j.AbsolutePath || j.Query || j.Url || Object.values(j)[0] } catch {}
+            let arg = args; try { const j = JSON.parse(args.slice(0, args.lastIndexOf('}') + 1)); arg = j.CommandLine || j.Path || j.AbsolutePath || j.Query || j.Url || Object.values(j)[0] } catch {}
             a.events.push({ kind: 'tool', text: `${name}: ${clip(arg, 160)}` })
           } else if (s.step_type === 15) {
             const t = r.filter(x => x.length > 40 && !/^\(bot-|sessionID/.test(x) && /\s/.test(x)).sort((x, y) => y.length - x.length)[0]
@@ -573,6 +577,13 @@ function limits() {
   AGY_HOMES.forEach((h, i) => refreshAgyQuota(agyAcc[i] ||= { quota: null, askedAt: 0 }, i ? h : null))
   if (agyAcc[0].quota) out.agy = agyAcc[0].quota
   if (AGY_HOMES.length > 1) out.agyAccounts = agyAcc.map(a => a.quota)
+  // A window whose reset time has passed was read before the reset: its percentage no longer holds.
+  // A tool with no window left (a plan that ended, a tool not used lately) drops out of the card.
+  for (const k of ['claude', 'codex']) {
+    if (!out[k]) continue
+    const windows = out[k].windows.filter(w => !w.resets || w.resets > Date.now())
+    if (windows.length) out[k] = { ...out[k], windows }; else delete out[k]
+  }
   return out
 }
 // agy: `agy -p /usage` answers its quota without a model turn (0 tokens, no conversation).
@@ -640,7 +651,12 @@ const server = http.createServer((req, res) => {
     const slim = a => ({ tool: a.tool, kind: a.kind, tokens: a.tokens, cost: a.cost, children: a.children.map(slim) })
     return json(res, 200, snapshot(hours).agents.map(slim))
   }
-  if (u.pathname === '/api/ping') { res.writeHead(200); return res.end('hrless') }
+  if (u.pathname === '/api/ping') { res.writeHead(200, { 'x-hrless-version': VERSION }); return res.end('hrless') }
+  // A newer copy of HRless (an updated plugin) asks an older running one to make way (see listen below).
+  if (u.pathname === '/api/quit' && req.method === 'POST') {
+    if (!sameOrigin(req)) return json(res, 403, { error: 'forbidden' })
+    return body(req).then(() => { json(res, 200, { ok: true }); server.close(); setTimeout(() => process.exit(0), 100) }, e => json(res, 400, { error: String(e.message || e) }))
+  }
   // Agents report themselves here (HRLESS.md): from a local tool, never from another website.
   if (u.pathname === '/api/report' && req.method === 'POST') {
     if (!sameOrigin(req)) return json(res, 403, { error: 'forbidden' })
@@ -652,12 +668,26 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(page()) }
   res.writeHead(404); res.end()
 })
+// Which code this is: a running server from an older plugin version answers with another hash.
+const VERSION = require('node:crypto').createHash('sha1').update(['server.js', 'custom.js', 'prices.js'].map(f => fs.readFileSync(path.join(__dirname, f))).join('\0')).digest('hex').slice(0, 12)
+let tookOver = false
 server.on('error', e => {
-  // Already running (another session pressed the button first): just open the page.
-  if (e.code === 'EADDRINUSE') { if (process.argv.includes('--open')) openBrowser(); setTimeout(() => process.exit(0), 300) }
-  else { console.error(e); process.exit(1) }
+  if (e.code !== 'EADDRINUSE') { console.error(e); process.exit(1) }
+  // Already running. The same code: just open the page. Older code, left running after a plugin
+  // update: ask it to quit and take its place, once.
+  http.get(`${URL_}/api/ping`, r => {
+    r.resume()
+    const old = r.headers['x-hrless-version'] !== VERSION
+    if (!old || tookOver) { if (process.argv.includes('--open')) openBrowser(); return setTimeout(() => process.exit(0), 300) }
+    tookOver = true
+    const q = http.request(`${URL_}/api/quit`, { method: 'POST', headers: { 'content-type': 'application/json' } }, () => setTimeout(() => server.listen(PORT, '127.0.0.1'), 800))
+    q.on('error', () => process.exit(0)); q.end('{}')
+  }).on('error', () => process.exit(1)) // the port is taken by something that is not HRless
 })
-server.listen(PORT, '127.0.0.1', () => {
+server.on('listening', () => {
   console.log(`HRless ${URL_}`)
   if (process.argv.includes('--open')) openBrowser()
+  // Read the last 30 days once now, so the first page view and token tabs do not wait on a cold scan.
+  setTimeout(() => { try { snapshot(720) } catch {} }, 200)
 })
+server.listen(PORT, '127.0.0.1')

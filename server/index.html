@@ -258,7 +258,7 @@ dialog#settings h2{font:700 18px/1.3 var(--font);letter-spacing:-.015em;margin:0
     <button data-v="all" aria-pressed="true">All</button><button data-v="claude">Claude</button><button data-v="codex">Codex</button><button data-v="agy">agy</button>
   </div>
   <div class="seg" id="range" role="group" aria-label="Time range">
-    <button data-v="0.5" aria-pressed="true">Active</button><button data-v="24">24 h</button><button data-v="168">7 d</button>
+    <button data-v="0.5">Active</button><button data-v="24" aria-pressed="true">24 h</button><button data-v="168">7 d</button>
   </div>
   <div class="spacer"></div>
   <div class="seg" id="views" role="group" aria-label="View">
@@ -292,7 +292,7 @@ dialog#settings h2{font:700 18px/1.3 var(--font);letter-spacing:-.015em;margin:0
 // Opened from a session's HRless button: ?session=<id> shows only that session's agent tree.
 const SESSION = new URLSearchParams(location.search).get('session')
 const VIEW_KEY = SESSION ? 'viewFocus' : 'view'
-const S = { tool: 'all', hours: '0.5', tokHours: '24', tokSess: 's', tok: null, q: '', view: SESSION ? 'graph' : 'list', open: new Set(), data: null }
+const S = { tool: 'all', hours: '24', tokHours: '24', tokSess: 's', tok: null, q: '', view: SESSION ? 'graph' : 'list', open: new Set(), data: null }
 try { const s = JSON.parse(localStorage.getItem('hrless') || '{}'); for (const k of ['tool', 'hours', 'tokHours']) if (s[k]) S[k] = s[k]; if (s[VIEW_KEY] && !SESSION) S.view = s[VIEW_KEY] } catch {}
 // The HRless button always lands on the graph; the list stays one click away.
 const save = () => { try { const s = JSON.parse(localStorage.getItem('hrless') || '{}'); localStorage.setItem('hrless', JSON.stringify({ ...s, tool: S.tool, hours: S.hours, tokHours: S.tokHours, [VIEW_KEY]: S.view })) } catch {} }
@@ -436,8 +436,8 @@ const Graph = (() => {
       }
       Object.assign(n, { a, depth, parent, kids: a.children.length, k: cat(a), children: [] })
       if (!parent) roots.push(n); else { parent.children.push(n); links.push([parent, n]) }
-      // Below the orchestrator only agents at work are drawn; finished ones leave the graph.
-      a.children.filter(busyTree).forEach(c => walk(c, n, depth + 1))
+      // Every agent it started is drawn; finished ones stay, faded, so a subagent that ran for a minute is not lost.
+      a.children.forEach(c => walk(c, n, depth + 1))
     }
     group(list).forEach(a => walk(a, null, 0))
     for (const id of [...nodes.keys()]) if (!seen.has(id)) nodes.delete(id)
@@ -644,7 +644,7 @@ const Graph = (() => {
       <ol>${rows.map(([t, v]) => { const c = color(MAIN[t] || t + ':x')
         return `<li><span class="sw" style="background:${c}"></span><span class="nm">${esc(toolName(t))}</span><span class="v">${fmtTok(v.t)}<span class="d">${money(v)}</span></span>
           <span class="meter" role="img" aria-label="${esc(toolName(t))}: ${Math.round(v.t / total * 100)}% of all tokens"><i style="width:${Math.max(.6, v.t / (total || 1) * 100)}%"></i></span></li>` }).join('') || `<li><span></span><span class="nm">${!own && !S.tok ? 'Loading…' : 'No usage yet'}</span><span></span></li>`}</ol>
-      <p class="note">Dollars are API list prices (cache reads included), not what a subscription bills.${own ? '' : ' A session that worked in the range counts in full.'}${unpriced ? ` * ${fmtTok(unpriced)} tokens have no known price; add one under "prices" in ~/.hrless/config.json.` : ''} agy's count is read from its own files and is close, not exact.</p>${limitsHtml()}`
+      <p class="note">Dollars are API list prices (cache reads included), not what a subscription bills.${own ? '' : ' A session that worked in the range counts in full.'}${unpriced ? ` * ${fmtTok(unpriced)} tokens have no known price; add one under "prices" in ~/.hrless/config.json.` : ''}</p>${limitsHtml()}`
   }
 
   // Plan limits per tool: the 5-hour and weekly windows, how full each is and when it resets.
@@ -662,7 +662,8 @@ const Graph = (() => {
         ${ws.length ? groups.map(g => (g ? `<span class="grp">${esc(g)}</span>` : '') + ws.filter(w => (w.group || '') === g).map(w => `<span class="w"><span>${w.kind === '5h' ? '5 hours' : 'Week'}</span>
           <span class="meter" style="--c:${w.pct >= 90 ? 'var(--err, #d4543a)' : c}" role="img" aria-label="${esc(toolName(t))} ${w.kind === '5h' ? '5-hour' : 'weekly'} limit: ${w.pct}% used"><i style="width:${Math.min(100, Math.max(.6, w.pct))}%"></i></span>
           <b>${Math.round(w.pct)}%${w.resets ? ` · ${left(w.resets)}` : ''}</b></span>`).join('')).join('') : `<span class="w"><span></span><span class="na">${why}</span></span>`}</li>` }
-    return `<div class="lim"><div class="cap">Plan limits</div><ol>${row('claude', 'Shows after Claude Code’s next reply')}${row('codex', 'No Codex run in the last week')}${row('agy', 'Asking agy for its quota…')}</ol></div>`
+    // Codex and agy show only when their limits were read: someone without them sees no empty rows.
+    return `<div class="lim"><div class="cap">Plan limits</div><ol>${row('claude', 'Shows after Claude Code’s next reply')}${L.codex ? row('codex') : ''}${L.agy ? row('agy') : ''}</ol></div>`
   }
 
   document.getElementById('tokens').addEventListener('click', e => {
@@ -786,6 +787,10 @@ async function loadTokens(now) {
 // One filter button per custom agent the user added, after the built-in ones.
 let toolsKey = ''
 function syncTools() {
+  // Codex and agy get a filter button only on a machine that uses them (agents in range, or a plan limit read).
+  const used = new Set(Object.keys(S.data?.limits || {}))
+  const mark = a => { used.add(a.tool); a.children.forEach(mark) }; (S.data?.agents || []).forEach(mark)
+  for (const t of ['codex', 'agy']) { const b = document.querySelector(`#tools [data-v="${t}"]`); if (b) b.hidden = !used.has(t) && S.tool !== t }
   const custom = Object.entries(S.data?.sources || {}).filter(([k]) => !TOOL[k])
   const key = custom.map(([k, v]) => k + v.name).join('|')
   if (key === toolsKey) return

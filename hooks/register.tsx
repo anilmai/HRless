@@ -1,20 +1,28 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-// Starts the dashboard server (bundled in server/) detached, so it outlives this session,
-// and opens it. A server already running answers the same port: the new one just opens the page and exits.
-async function openDashboard($: EngineInterface) {
+// Starts the dashboard server (bundled in server/) detached, so it outlives this session.
+// A server already running answers the same port: the new one opens the page (with `open`) and exits,
+// or replaces it when the running one is older code (see server.js).
+async function startServer($: EngineInterface, open: boolean) {
   const server = `${$.plugin.root}/server/server.js`.split(String.fromCharCode(92)).join('/')
-  // The page opens on this session's own agent tree only.
-  const session = (await $.session.id()).replace(/[^\w-]/g, '')
   const windows = (await $.env.get('OS')) === 'Windows_NT'
+  const args = open ? ["'--open'"] : []
   const argv = windows
-    ? ['powershell', '-NoProfile', '-Command', `Start-Process -WindowStyle Hidden -FilePath node -ArgumentList '"${server}"','--open','--session','${session}'`]
-    : ['sh', '-c', `nohup node '${server}' --open --session '${session}' >/dev/null 2>&1 &`]
+    ? ['powershell', '-NoProfile', '-Command', `Start-Process -WindowStyle Hidden -FilePath node -ArgumentList ${[`'"${server}"'`, ...args].join(',')}`]
+    : ['sh', '-c', `nohup node '${server}'${open ? ' --open' : ''} >/dev/null 2>&1 &`]
   const { exitCode, stderr } = await $.process.run(argv)
-  if (exitCode !== 0) $.ui.toast(`Could not open HRless: ${stderr.trim().slice(0, 200) || 'node not found'}`)
+  if (exitCode !== 0 && open) $.ui.toast(`Could not open HRless: ${stderr.trim().slice(0, 200) || 'node not found'}`)
 }
 
 export const register: Register = on => {
+  // The server runs from the first session on, so the page at http://127.0.0.1:4777 is always there
+  // without pressing the button. It only reads files: it never calls a model.
+  on('session.start', async ($, e, next) => {
+    const r = await next(e)
+    if (e.isInteractive) startServer($, false).catch(() => {})
+    return r
+  })
+
   // Claude's 5-hour and weekly windows, as Claude Code reads them, for the dashboard's limits card.
   on('session.measure', async ($, e, next) => {
     const windows = e.rateLimits.filter(r => r.kind === 'five_hour' || r.kind === 'seven_day')
@@ -33,7 +41,7 @@ export const register: Register = on => {
     const { Box, Button } = $.ui.resolve(e)
     const mine = (
       <Box>
-        <Button key="hrless" label="HRless" onPress={() => openDashboard($).catch(() => $.ui.toast('Could not open HRless'))} />
+        <Button key="hrless" label="HRless" onPress={() => startServer($, true).catch(() => $.ui.toast('Could not open HRless'))} />
       </Box>
     )
     return below ? <Box flexDirection="column">{mine}{below}</Box> : mine
