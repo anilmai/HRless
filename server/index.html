@@ -254,11 +254,14 @@ dialog#settings h2{font:700 18px/1.3 var(--font);letter-spacing:-.015em;margin:0
   <div class="overview"><h1>Agent activity</h1><div class="counts" id="counts"></div></div>
   <div class="toolbar">
   <label class="search"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="q" placeholder="Search project or task" aria-label="Search"></label>
+  <div class="seg" id="when" role="group" aria-label="Show">
+    <button data-v="now" aria-pressed="true">Now</button><button data-v="history">History</button>
+  </div>
   <div class="seg" id="tools" role="group" aria-label="Tool">
     <button data-v="all" aria-pressed="true">All</button><button data-v="claude">Claude</button><button data-v="codex">Codex</button><button data-v="agy">agy</button>
   </div>
-  <div class="seg" id="range" role="group" aria-label="Time range">
-    <button data-v="0.5">Active</button><button data-v="24" aria-pressed="true">24 h</button><button data-v="168">7 d</button>
+  <div class="seg" id="range" role="group" aria-label="Time range" hidden>
+    <button data-v="24" aria-pressed="true">24 h</button><button data-v="168">7 d</button>
   </div>
   <div class="spacer"></div>
   <div class="seg" id="views" role="group" aria-label="View">
@@ -292,10 +295,10 @@ dialog#settings h2{font:700 18px/1.3 var(--font);letter-spacing:-.015em;margin:0
 // Opened from a session's HRless button: ?session=<id> shows only that session's agent tree.
 const SESSION = new URLSearchParams(location.search).get('session')
 const VIEW_KEY = SESSION ? 'viewFocus' : 'view'
-const S = { tool: 'all', hours: '24', tokHours: '24', tokSess: 's', tok: null, q: '', view: SESSION ? 'graph' : 'list', open: new Set(), data: null }
-try { const s = JSON.parse(localStorage.getItem('hrless') || '{}'); for (const k of ['tool', 'hours', 'tokHours']) if (s[k]) S[k] = s[k]; if (s[VIEW_KEY] && !SESSION) S.view = s[VIEW_KEY] } catch {}
+const S = { when: 'now', tool: 'all', hours: '24', tokHours: '24', tokSess: 's', tok: null, q: '', view: SESSION ? 'graph' : 'list', open: new Set(), data: null }
+try { const s = JSON.parse(localStorage.getItem('hrless') || '{}'); for (const k of ['when', 'tool', 'hours', 'tokHours']) if (s[k]) S[k] = s[k]; if (S.hours === '0.5') S.hours = '24'; if (s[VIEW_KEY] && !SESSION) S.view = s[VIEW_KEY] } catch {}
 // The HRless button always lands on the graph; the list stays one click away.
-const save = () => { try { const s = JSON.parse(localStorage.getItem('hrless') || '{}'); localStorage.setItem('hrless', JSON.stringify({ ...s, tool: S.tool, hours: S.hours, tokHours: S.tokHours, [VIEW_KEY]: S.view })) } catch {} }
+const save = () => { try { const s = JSON.parse(localStorage.getItem('hrless') || '{}'); localStorage.setItem('hrless', JSON.stringify({ ...s, when: S.when, tool: S.tool, hours: S.hours, tokHours: S.tokHours, [VIEW_KEY]: S.view })) } catch {} }
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 const STATE = { working: 'working', idle: 'idle', done: 'done' }
 const KIND = { prompt: 'prompt', tool: 'tool', say: 'reply' }
@@ -348,12 +351,15 @@ function visible() {
     if (S.tool === 'all' || a.tool === S.tool) return [a]
     return a.children.flatMap(select)
   }
-  return S.data.agents.flatMap(select).filter(a => !S.q || text(a).includes(S.q))
+  const list = S.data.agents.flatMap(select).filter(a => !S.q || text(a).includes(S.q))
+  // Now: only agents at work, and below them only the ones at work. History: everything in the range, finished included.
+  const live = a => ({ ...a, children: a.children.filter(busyTree).map(live) })
+  return S.when === 'now' ? list.filter(busyTree).map(live) : list
 }
 function emptyMessage() {
   if (S.q || S.tool !== 'all') return 'No matching agents. Try another search or tool.'
   if (SESSION) return 'No activity found for this session.'
-  return S.hours === '0.5' ? 'No activity in the last 30 minutes. Choose 24 h to see earlier sessions.' : 'No agents in this time range.'
+  return S.when === 'now' ? 'No agent is working right now. Finished ones are under History.' : 'No agents in this time range.'
 }
 
 function render() {
@@ -730,7 +736,8 @@ const Graph = (() => {
 // ---------- controls ----------
 let agentRequest
 async function load() {
-  const hours = S.hours
+  // Now needs only the last half hour: a working agent wrote within the last 90 seconds.
+  const hours = S.when === 'now' && !SESSION ? '0.5' : S.hours
   if (agentRequest?.hours === hours) return
   agentRequest?.controller.abort()
   const controller = new AbortController()
@@ -823,7 +830,7 @@ const LINE = `HRless (local agent dashboard): while you work, report your name, 
 function seg(id, key) {
   const el = document.getElementById(id)
   const sync = () => el.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === S[key]))
-  el.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S[key] = b.dataset.v; sync(); save(); key === 'hours' ? load() : render() })
+  el.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S[key] = b.dataset.v; sync(); save(); if (key === 'when') showRange(); key === 'hours' || key === 'when' ? load() : render() })
   sync()
 }
 function setView(v) {
@@ -833,7 +840,8 @@ function setView(v) {
   document.querySelectorAll('#views button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v))
   g ? Graph.start() : (Graph.stop(), render())
 }
-seg('tools', 'tool'); seg('range', 'hours')
+const showRange = () => { document.getElementById('range').hidden = S.when === 'now' }
+seg('when', 'when'); seg('tools', 'tool'); seg('range', 'hours'); showRange()
 document.getElementById('views').addEventListener('click', e => {
   const next = e.target.closest('button')?.dataset.v
   if (next && next !== S.view) setView(next)
