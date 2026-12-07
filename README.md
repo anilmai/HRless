@@ -31,6 +31,7 @@ Requires Node.js 22.5 or newer on `PATH` (agy conversations are read with `node:
 - **Story:** the current work in a few lines: the session, its status, the agents it assigned and its latest step.
 - **Tokens:** tokens used per tool (Claude, Codex, agy, custom agents), with tabs for 24 h, 7 d, 30 d, 90 d and all time. In a single-session view the first tab counts that session only. A session that worked within the range counts in full.
 - **Plan limits:** each tool's 5-hour and weekly limit, how much is used and when it resets. Claude's comes from Claude Code itself (it fills in after the first reply once the plugin is installed), Codex's from its session files, and agy's from `agy -p /usage`, asked every 5 minutes; that needs `agy` on `PATH` and signed in. An agy too old to answer `/usage` without a model turn is asked once and then left alone. A tool shows here only once its limits have been read, and a reading whose reset time has passed is dropped.
+- **This session / All sessions:** the page opens on every session. Opened from a session's HRless button, the switch at the top left narrows it to that session and back.
 - **Now / History:** Now shows only the agents at work, and under them only the ones still working. History shows every agent in the range (24 h or 7 d), finished ones included.
 
 Agents not started by a tracked agent (a script that ran agy forty times, for example) are grouped per tool once there are three or more.

@@ -40,7 +40,6 @@ header{background:#142521;color:#f3f8f4}
 .brand .ic{width:31px;height:31px;padding:5px;color:#142521;background:#abefb5;border-radius:8px}
 .connection{color:#c3d5c9;font-size:12px}.connection::before{content:'';display:inline-block;width:7px;height:7px;background:#a5dcb1;border-radius:50%;margin-right:7px}
 .connection[data-status=offline]::before{background:#ffb378}
-.bar .scope{color:inherit;border-color:#687971}
 .bar button{display:flex;align-items:center;gap:7px;padding:7px 12px;background:#243a32;border:1px solid #465e52;border-radius:8px;color:inherit;cursor:pointer}
 .workspace{padding-block:32px 48px}
 .overview,.toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -68,8 +67,6 @@ header{background:#142521;color:#f3f8f4}
   body.graph #tokens{grid-column:3;grid-row:1/-1}
 }
 #views button{display:flex;align-items:center;gap:6px}#views .ic{width:15px;height:15px}
-.scope{font-size:12px;color:var(--dim);border:1px solid var(--line-2);border-radius:999px;padding:3px 10px;text-decoration:none;transition:color var(--t-fast),border-color var(--t-fast)}
-.scope:hover{color:var(--text);border-color:var(--faint)}
 .counts{display:flex;gap:6px;flex-wrap:wrap;color:var(--dim);font-size:13px}
 .counts span{padding:5px 10px;border:1px solid var(--line);border-radius:20px;background:var(--panel)}
 .counts span:first-child b{color:var(--work)}
@@ -225,7 +222,7 @@ dialog#settings h2{font:700 18px/1.3 var(--font);letter-spacing:-.015em;margin:0
   .row{grid-template-columns:auto 1fr}.when{grid-column:2;text-align:left}
   .workspace{padding-block:22px}.overview{gap:10px}.toolbar{gap:8px}.bar{gap:8px}.toolbar .spacer{display:none}
   #tools{flex-wrap:wrap;max-width:100%}.toolbar #views{margin-left:auto}
-  .bar .scope{font-size:11px}.bar .connection{margin-left:auto}.bar .spacer{display:none}
+  .bar .connection{margin-left:auto}.bar .spacer{display:none}
   .kids{margin-left:11px;margin-right:5px;padding-left:5px}
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
@@ -245,7 +242,9 @@ dialog#settings h2{font:700 18px/1.3 var(--font);letter-spacing:-.015em;margin:0
 </svg>
 <header><div class="bar">
   <div class="brand"><svg class="ic" aria-hidden="true"><use href="#i-logo"/></svg>HRless</div>
-  <a class="scope" id="scope" hidden></a>
+  <div class="seg" id="scope" role="group" aria-label="Sessions" hidden>
+    <button data-v="mine">This session</button><button data-v="all" aria-pressed="true">All sessions</button>
+  </div>
   <div class="spacer"></div>
   <span class="connection" id="connection" role="status">Connecting</span>
   <button id="setBtn"><svg class="ic" aria-hidden="true"><use href="#i-agents"/></svg>Add agent</button>
@@ -293,10 +292,12 @@ dialog#settings h2{font:700 18px/1.3 var(--font);letter-spacing:-.015em;margin:0
 </dialog>
 <script>
 // Opened from a session's HRless button: ?session=<id> shows only that session's agent tree.
-const SESSION = new URLSearchParams(location.search).get('session')
-const VIEW_KEY = SESSION ? 'viewFocus' : 'view'
-const S = { when: 'now', tool: 'all', hours: '24', tokHours: '24', tokSess: 's', tok: null, q: '', view: SESSION ? 'graph' : 'list', open: new Set(), data: null }
-try { const s = JSON.parse(localStorage.getItem('hrless') || '{}'); for (const k of ['when', 'tool', 'hours', 'tokHours']) if (s[k]) S[k] = s[k]; if (S.hours === '0.5') S.hours = '24'; if (s[VIEW_KEY] && !SESSION) S.view = s[VIEW_KEY] } catch {}
+// The session the HRless button was pressed in. Every session is shown by default; the switch at the top left narrows to this one.
+const OWN = new URLSearchParams(location.search).get('session')
+let SESSION = null
+const VIEW_KEY = 'view'
+const S = { when: 'now', tool: 'all', hours: '24', tokHours: '24', tokSess: 's', tok: null, q: '', view: 'list', open: new Set(), data: null }
+try { const s = JSON.parse(localStorage.getItem('hrless') || '{}'); for (const k of ['when', 'tool', 'hours', 'tokHours']) if (s[k]) S[k] = s[k]; if (S.hours === '0.5') S.hours = '24'; if (s[VIEW_KEY]) S.view = s[VIEW_KEY] } catch {}
 // The HRless button always lands on the graph; the list stays one click away.
 const save = () => { try { const s = JSON.parse(localStorage.getItem('hrless') || '{}'); localStorage.setItem('hrless', JSON.stringify({ ...s, when: S.when, tool: S.tool, hours: S.hours, tokHours: S.tokHours, [VIEW_KEY]: S.view })) } catch {} }
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
@@ -738,10 +739,11 @@ let agentRequest
 async function load() {
   // Now needs only the last half hour: a working agent wrote within the last 90 seconds.
   const hours = S.when === 'now' && !SESSION ? '0.5' : S.hours
-  if (agentRequest?.hours === hours) return
+  const key = hours + '|' + (SESSION || '')
+  if (agentRequest?.key === key) return
   agentRequest?.controller.abort()
   const controller = new AbortController()
-  agentRequest = { hours, controller }
+  agentRequest = { key, controller }
   const timeout = setTimeout(() => controller.abort(), 30000)
   const connection = document.getElementById('connection')
   try {
@@ -840,7 +842,8 @@ function setView(v) {
   document.querySelectorAll('#views button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v))
   g ? Graph.start() : (Graph.stop(), render())
 }
-const showRange = () => { document.getElementById('range').hidden = S.when === 'now' }
+// One session has no time range; every session shows one under History.
+const showRange = () => { document.getElementById('range').hidden = S.when === 'now' || !!SESSION }
 seg('when', 'when'); seg('tools', 'tool'); seg('range', 'hours'); showRange()
 document.getElementById('views').addEventListener('click', e => {
   const next = e.target.closest('button')?.dataset.v
@@ -851,11 +854,18 @@ const toggle = row => { const id = row.parentElement.dataset.id; S.open.has(id) 
 document.getElementById('list').addEventListener('click', e => { const row = e.target.closest('.row'); if (row) toggle(row) })
 document.getElementById('list').addEventListener('keydown', e => { const row = e.target.closest('.row'); if (row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(row) } })
 setView(S.view)
-if (SESSION) {
-  // One session: the time range does not apply; a link leads to every session instead.
-  document.getElementById('range').hidden = true
-  const sc = document.getElementById('scope'); sc.hidden = false; sc.href = '/'; sc.textContent = 'This session · see all'
-}
+// This session / All sessions, shown when the page was opened from a session's HRless button.
+const scopeEl = document.getElementById('scope')
+scopeEl.hidden = !OWN
+scopeEl.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return
+  const next = b.dataset.v === 'mine' ? OWN : null
+  if (next === SESSION) return
+  SESSION = next
+  scopeEl.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b))
+  S.data = null; S.tok = null; S.tokError = false; tokAt = 0
+  showRange(); render(); load(); loadTokens(true)
+})
 load(); setInterval(load, 3000); loadTokens(); setInterval(loadTokens, 3000)
 </script>
 </body>

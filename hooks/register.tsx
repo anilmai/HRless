@@ -6,10 +6,12 @@ import type { EngineInterface, Register } from 'claude-code'
 async function startServer($: EngineInterface, open: boolean) {
   const server = `${$.plugin.root}/server/server.js`.split(String.fromCharCode(92)).join('/')
   const windows = (await $.env.get('OS')) === 'Windows_NT'
-  const args = open ? ["'--open'"] : []
+  // The page opens on every session; this session's id lets its "This session" switch narrow to it.
+  const session = open ? (await $.session.id()).replace(/[^\w-]/g, '') : ''
+  const args = open ? ['--open', ...(session ? ['--session', session] : [])] : []
   const argv = windows
-    ? ['powershell', '-NoProfile', '-Command', `Start-Process -WindowStyle Hidden -FilePath node -ArgumentList ${[`'"${server}"'`, ...args].join(',')}`]
-    : ['sh', '-c', `nohup node '${server}'${open ? ' --open' : ''} >/dev/null 2>&1 &`]
+    ? ['powershell', '-NoProfile', '-Command', `Start-Process -WindowStyle Hidden -FilePath node -ArgumentList ${[`'"${server}"'`, ...args.map(a => `'${a}'`)].join(',')}`]
+    : ['sh', '-c', `nohup node '${server}' ${args.map(a => `'${a}'`).join(' ')} >/dev/null 2>&1 &`]
   const { exitCode, stderr } = await $.process.run(argv)
   if (exitCode !== 0 && open) $.ui.toast(`Could not open HRless: ${stderr.trim().slice(0, 200) || 'node not found'}`)
 }
