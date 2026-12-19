@@ -133,6 +133,7 @@ function claudeRecord(d, r) {
   }
   if (r.type === 'assistant' && m) {
     if (m.model && m.model !== '<synthetic>') d.model = m.model
+    if (typeof r.effort === 'string') d.effort = r.effort
     // One reply can be written over several lines, each carrying the same usage: keyed by message id.
     const u = m.usage
     if (u && m.id) d.usage.set(m.id, { in: u.input_tokens || 0, out: u.output_tokens || 0, cr: u.cache_read_input_tokens || 0, cw: u.cache_creation_input_tokens || 0 })
@@ -152,7 +153,7 @@ function claudeRecord(d, r) {
   }
 }
 function claudeNode(id, kind, d, title, mtime, done) {
-  return { id, tool: 'claude', kind, title: title || clip(d.prompt, 80) || id.slice(0, 8), cwd: d.cwd, model: d.model,
+  return { id, tool: 'claude', kind, title: title || clip(d.prompt, 80) || id.slice(0, 8), cwd: d.cwd, model: d.model, effort: d.effort || '',
     prompt: clip(d.prompt, 400), events: d.events, mtime, state: state(mtime, done), children: [], start: d.start, _d: d,
     use: sumUse([...d.usage.values()]) }
 }
@@ -306,6 +307,8 @@ function collectCodex(since) {
       if (r.type === 'turn_context' && p.model) a.model = p.model
       if (p.model && typeof p.model === 'string') a.model = p.model
       if (p.thread_settings?.model) a.model = p.thread_settings.model
+      const ef = (r.type === 'turn_context' && p.effort) || p.collaboration_mode?.settings?.reasoning_effort
+      if (typeof ef === 'string') a.effort = ef
       if (r.type === 'event_msg' && p.type === 'task_started') a.done = false
       // Codex reports a running total for the thread.
       // input_tokens includes the cached part; output_tokens includes reasoning.

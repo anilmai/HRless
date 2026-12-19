@@ -33,14 +33,14 @@ button,input{font:inherit;color:inherit}
 .num{font-family:var(--num);font-variant-numeric:tabular-nums}
 
 /* header */
-header{background:#142521;color:#f3f8f4}
+header{border-bottom:1px solid var(--line)}
 .bar,.workspace{width:min(1480px,100%);margin:auto;padding-inline:clamp(16px,4vw,68px)}
 .bar{min-height:62px;display:flex;gap:16px;align-items:center}
 .brand{display:flex;align-items:center;gap:10px;font:700 21px/1 var(--font);letter-spacing:-.045em}
-.brand .ic{width:31px;height:31px;padding:5px;color:#142521;background:#abefb5;border-radius:8px}
-.connection{color:#c3d5c9;font-size:12px}.connection::before{content:'';display:inline-block;width:7px;height:7px;background:#a5dcb1;border-radius:50%;margin-right:7px}
+.brand .ic{width:31px;height:31px;padding:5px;color:var(--on-inv);background:var(--inv);border-radius:8px}
+.connection{color:var(--dim);font-size:12px}.connection::before{content:'';display:inline-block;width:7px;height:7px;background:var(--work);border-radius:50%;margin-right:7px}
 .connection[data-status=offline]::before{background:#ffb378}
-.bar button{display:flex;align-items:center;gap:7px;padding:7px 12px;background:#243a32;border:1px solid #465e52;border-radius:8px;color:inherit;cursor:pointer}
+.bar button{display:flex;align-items:center;gap:7px;padding:7px 12px;background:var(--panel);border:1px solid var(--line-2);border-radius:8px;color:inherit;cursor:pointer}
 .workspace{padding-block:32px 48px}
 .overview,.toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .overview{justify-content:space-between;margin-bottom:21px}
@@ -334,7 +334,7 @@ function card(a) {
           ${tag(a)}
           ${a.children.length ? `<span class="tag">${a.children.length} subagent(s)${live ? `, ${live} working` : ''}</span>` : ''}</div>
         ${last ? `<div class="now"><span class="k">${KIND[last.kind]}:</span> ${esc(last.text)}</div>` : ''}
-        <div class="meta">${esc(short(a.cwd))}${a.model ? ' · ' + esc(a.model) : ''}</div>
+        <div class="meta">${esc(short(a.cwd))}${a.model ? ' · ' + esc(a.model) : ''}${a.effort ? ' · ' + esc(a.effort) : ''}</div>
       </div>
       <div class="when">${STATE[a.state]} · ${ago(a.mtime)}${a.tokens ? `<span class="tk">${fmtTok(a.tokens)} tokens${a.cost != null ? ' · ' + fmtUsd(a.cost) : ''}</span>` : ''}</div>
     </div>
@@ -696,7 +696,7 @@ const Graph = (() => {
     sel = n; const a = n.a
     infoEl.innerHTML = `<button class="x" aria-label="Close"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
       <div class="top"><span class="title">${esc(a.title)}</span>${tag(a)}</div>
-      <div class="meta" style="margin-bottom:8px">${STATE[a.state]} · ${ago(a.mtime)}${a.model ? ' · ' + esc(a.model) : ''}${n.kids ? ` · ${n.kids} subagent(s)` : ''}</div>${detail(a)}`
+      <div class="meta" style="margin-bottom:8px">${STATE[a.state]} · ${ago(a.mtime)}${a.model ? ' · ' + esc(a.model) : ''}${a.effort ? ' · ' + esc(a.effort) : ''}${n.kids ? ` · ${n.kids} subagent(s)` : ''}</div>${detail(a)}`
     infoEl.classList.add('show')
   }
   function closeInfo() { sel = null; infoEl.classList.remove('show') }
